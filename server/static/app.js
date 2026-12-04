@@ -138,8 +138,8 @@ async function pushSettings() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mix_ratio: parseInt(sliderMixRatio.value, 10) / 100.0,
-        enable_gfpgan: toggleGFPGAN.checked,
-        gfpgan_weight: parseInt(sliderGFPGANWeight.value, 10) / 100.0,
+        enable_gfpgan: toggleGFPGAN ? toggleGFPGAN.checked : false,
+        gfpgan_weight: sliderGFPGANWeight ? parseInt(sliderGFPGANWeight.value, 10) / 100.0 : 0.50,
         enable_poisson: togglePoisson ? togglePoisson.checked : true,
         enable_face_parser: toggleFaceParser.checked,
         exclude_mouth: toggleExcludeMouth ? toggleExcludeMouth.checked : false,
@@ -160,11 +160,13 @@ sliderMixRatio.addEventListener('input', (e) => {
   updateMixRatioLabel(e.target.value);
   pushSettings();
 });
-toggleGFPGAN.addEventListener('change', pushSettings);
-sliderGFPGANWeight.addEventListener('input', (e) => {
-  gfpganWeightVal.textContent = `${e.target.value}%`;
-  pushSettings();
-});
+if (toggleGFPGAN) toggleGFPGAN.addEventListener('change', pushSettings);
+if (sliderGFPGANWeight) {
+  sliderGFPGANWeight.addEventListener('input', (e) => {
+    gfpganWeightVal.textContent = `${e.target.value}%`;
+    pushSettings();
+  });
+}
 if (togglePoisson) togglePoisson.addEventListener('change', pushSettings);
 toggleFaceParser.addEventListener('change', pushSettings);
 if (toggleExcludeMouth) toggleExcludeMouth.addEventListener('change', pushSettings);

@@ -631,23 +631,27 @@ class AIFaceSwapPipeline:
             pred_lab[:, :, 2] = pred_lab[:, :, 2] * (1.0 - blend_w) + ref_lab[:, :, 2] * blend_w
             pred_bgr_512 = cv2.cvtColor(np.clip(pred_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
-        # 9. 逆アフィン変換で元画像空間へ展開 (512px高解像度 インナーシームレス逆変換)
+        # 9. 逆アフィン変換で元画像空間へ展開 (フェイスライン全体を包み込む首傾き100%自動追従マスク)
         IM512 = cv2.invertAffineTransform(M512)
         h, w = img.shape[:2]
 
-        # こめかみ・額の髪の影をカットし、純粋な顔面パーツ領域だけを滑らかに抽出
+        # フェイスライン・アゴ先・エラまでしっかり包み込む512px高解像度追従マスク
         crop_valid_mask = np.zeros((512, 512), dtype=np.float32)
-        cv2.ellipse(crop_valid_mask, (256, 275), (160, 185), 0, 0, 360, 1.0, -1)
-        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (65, 65), 0)
+        cv2.ellipse(crop_valid_mask, (256, 265), (210, 235), 0, 0, 360, 1.0, -1)
+
+        # 口元保護がONの場合のみ口元をくり抜き
+        if self.exclude_mouth:
+            cv2.ellipse(crop_valid_mask, (256, 385), (75, 45), 0, 0, 360, 0.0, -1)
+
+        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (55, 55), 0)
 
         warped_swapped = cv2.warpAffine(pred_bgr_512, IM512, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = cv2.warpAffine(crop_valid_mask, IM512, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = np.expand_dims(warped_valid, axis=-1)
 
-        # 10. パーツマスク生成 (顔ミックス比率による二重露光ブレ完全ゼロ化フェード)
-        parts_mask = self._create_full_parts_mask(img.shape, face, kps)
+        # 10. 顔ミックス比率の物理的ブレンド
         effective_mix = float(np.clip(self.mix_ratio, 0.0, 1.0))
-        final_parts_mask = parts_mask * warped_valid * effective_mix
+        final_parts_mask = warped_valid * effective_mix
 
         result = (img.astype(np.float32) * (1.0 - final_parts_mask) + warped_swapped.astype(np.float32) * final_parts_mask).astype(np.uint8)
         return result
