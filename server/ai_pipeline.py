@@ -141,8 +141,8 @@ class AIFaceSwapPipeline:
 
         # パラメータ設定 (美形純度向上・白浮きゼロ・自然肌色デフォルト)
         self.mix_ratio = 0.80          # 顔ミックス比率 (ターゲット造形美を80%キープ)
-        self.enable_gfpgan = True      # GFPGAN超解像
-        self.gfpgan_weight = 0.70      # GFPGAN復元強度 (70%で目元クッキリ)
+        self.enable_gfpgan = False     # GFPGAN超解像 (512pxネイティブのためデフォルトOFFで目元ブレ完全防止＆爆速化)
+        self.gfpgan_weight = 0.50      # GFPGAN復元強度
         self.enable_face_parser = True # 手の透け防止オクルージョンマスク (MediaPipe)
         self.exclude_mouth = False     # 口元・唇・歯の完全保護 (デフォルトOFF: 唇まで綺麗に変身)
         self.sharpness = 1.2           # シャープネス
@@ -387,18 +387,19 @@ class AIFaceSwapPipeline:
         except Exception:
             return cropped_face_512
 
-    def _apply_eye_micro_sharpness(self, face_bgr_128: np.ndarray) -> np.ndarray:
+    def _apply_eye_micro_sharpness(self, face_bgr_512: np.ndarray) -> np.ndarray:
+        """瞳・まつ毛のクリア合焦 (二重輪郭ゴーストを生まないクリア処理)"""
         try:
-            h, w = face_bgr_128.shape[:2]
+            h, w = face_bgr_512.shape[:2]
             eye_y1, eye_y2 = int(h * 0.28), int(h * 0.58)
-            eye_roi = face_bgr_128[eye_y1:eye_y2, :].copy()
+            eye_roi = face_bgr_512[eye_y1:eye_y2, :].copy()
 
             gaussian = cv2.GaussianBlur(eye_roi, (0, 0), 1.0)
-            sharp_eye = cv2.addWeighted(eye_roi, 1.35, gaussian, -0.35, 0)
-            face_bgr_128[eye_y1:eye_y2, :] = sharp_eye
-            return face_bgr_128
+            sharp_eye = cv2.addWeighted(eye_roi, 1.15, gaussian, -0.15, 0)
+            face_bgr_512[eye_y1:eye_y2, :] = sharp_eye
+            return face_bgr_512
         except Exception:
-            return face_bgr_128
+            return face_bgr_512
 
     def _apply_female_beauty_suite(self, face_bgr_128: np.ndarray) -> np.ndarray:
         """
