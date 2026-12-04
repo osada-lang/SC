@@ -16,6 +16,9 @@ const cameraSelect = document.getElementById('cameraSelect');
 const audioSelect = document.getElementById('audioSelect');
 
 const connectionStatus = document.getElementById('connectionStatus');
+const engineBadge = document.getElementById('engineBadge');
+const engineText = document.getElementById('engineText');
+const engineDot = document.getElementById('engineDot');
 const statLatency = document.getElementById('statLatency');
 const statFPS = document.getElementById('statFPS');
 const statFaces = document.getElementById('statFaces');
@@ -489,6 +492,37 @@ function setConnectionStatus(state, text) {
   connectionStatus.querySelector('.status-text').textContent = text;
 }
 
+function updateEngineBadge(engineName) {
+  if (!engineText || !engineName) return;
+  engineText.textContent = `稼働: ${engineName}`;
+  if (engineName.includes('512') || engineName.includes('LivePortrait')) {
+    engineBadge.style.background = 'rgba(16, 185, 129, 0.15)';
+    engineBadge.style.borderColor = '#10b981';
+    engineBadge.style.color = '#34d399';
+    if (engineDot) engineDot.style.background = '#10b981';
+  } else if (engineName.includes('Ghost')) {
+    engineBadge.style.background = 'rgba(99, 102, 241, 0.15)';
+    engineBadge.style.borderColor = '#6366f1';
+    engineBadge.style.color = '#a5b4fc';
+    if (engineDot) engineDot.style.background = '#6366f1';
+  } else {
+    engineBadge.style.background = 'rgba(239, 68, 68, 0.15)';
+    engineBadge.style.borderColor = '#ef4444';
+    engineBadge.style.color = '#f87171';
+    if (engineDot) engineDot.style.background = '#ef4444';
+  }
+}
+
+async function fetchInitialStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    if (data.active_engine) {
+      updateEngineBadge(data.active_engine);
+    }
+  } catch (e) {}
+}
+
 function connectStatsWebSocket() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   statsWs = new WebSocket(`${protocol}//${window.location.host}/ws/stats`);
@@ -496,6 +530,9 @@ function connectStatsWebSocket() {
     try {
       const data = JSON.parse(event.data);
       if (data.stats) statFaces.textContent = `${data.stats.faces_detected}`;
+      if (data.status && data.status.active_engine) {
+        updateEngineBadge(data.status.active_engine);
+      }
     } catch (e) {}
   };
 }
@@ -535,6 +572,7 @@ if (btnShutdown) {
 
 // 初期化
 fetchTargets();
+fetchInitialStatus();
 updateMixRatioLabel(sliderMixRatio.value);
 populateCameraDevices();
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
