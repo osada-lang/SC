@@ -469,6 +469,18 @@ class AIFaceSwapPipeline:
             0, 0, 360, 1.0, -1
         )
 
+        # 口元・歯の生来保護処理 (唇・歯・笑顔の動きを100%本人キープするスイッチ連動)
+        if self.exclude_mouth and hasattr(face, 'landmark_2d_106') and face.landmark_2d_106 is not None:
+            lmk = face.landmark_2d_106.astype(np.int32)
+            mouth_indices = list(range(52, min(72, len(lmk))))
+            mouth_pts = lmk[mouth_indices]
+            mouth_hull = cv2.convexHull(mouth_pts)
+            mouth_mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillConvexPoly(mouth_mask, mouth_hull, 255)
+            mouth_mask = cv2.dilate(mouth_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)), iterations=1)
+            mouth_mask_blur = cv2.GaussianBlur(mouth_mask, (15, 15), 0) / 255.0
+            mask = np.clip(mask * (1.0 - mouth_mask_blur), 0.0, 1.0)
+
         # 境界の超広域シームレス・ガウシアンフェザリング (お面のフチの物理的消滅)
         final_mask = cv2.GaussianBlur(mask, (65, 65), 0)
 
@@ -583,13 +595,39 @@ class AIFaceSwapPipeline:
         # 8. 地肌同調カラーマッチング & 美肌
         pred_bgr_512 = apply_reinhard_color_transfer(pred_bgr_512, crop_img_512)
 
-        # 8.5. 顔ミックス比率の物理的完全ブレンド (self.mix_ratio: 0.0 = 本人100%, 1.0 = 見本100%)
-        if self.mix_ratio < 0.99:
-            pred_bgr_512 = cv2.addWeighted(crop_img_512, 1.0 - self.mix_ratio, pred_bgr_512, self.mix_ratio, 0)
+        # 8.1. GFPGAN 超解像・目元高画質化 (スイッチ連動)
+        if self.enable_gfpgan and self.gfpgan_session is not None:
+            pred_bgr_512 = self._enhance_face_gfpgan(pred_bgr_512)
 
+        # 8.2. 瞳・目元限定マイクロシャープネス
+        pred_bgr_512 = self._apply_eye_micro_sharpness(pred_bgr_512)
+
+        # 8.3. 女性配信者特化ビューティースイート (口元影・髭消しコンシーラー & ふんわり血色チーク)
+        pred_bgr_512 = self._apply_female_beauty_suite(pred_bgr_512)
+
+        # 8.4. 美肌スムージング (陶器肌)
         if self.beauty_smooth > 0:
             smoothed = cv2.bilateralFilter(pred_bgr_512, d=7, sigmaColor=30, sigmaSpace=30)
-            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.beauty_smooth * 0.4, smoothed, self.beauty_smooth * 0.4, 0)
+            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.beauty_smooth * 0.5, smoothed, self.beauty_smooth * 0.5, 0)
+
+        # 8.5. トーンアップ美白 (透明感)
+        if self.beauty_whitening > 0:
+            hsv = cv2.cvtColor(pred_bgr_512, cv2.COLOR_BGR2HSV).astype(np.float32)
+            hsv[:, :, 2] = np.clip(hsv[:, :, 2] * (1.0 + self.beauty_whitening * 0.15), 0, 255)
+            pred_bgr_512 = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+
+        # 8.6. シャープネス強調
+        if self.sharpness > 1.0:
+            gaussian = cv2.GaussianBlur(pred_bgr_512, (0, 0), 1.5)
+            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, self.sharpness, gaussian, 1.0 - self.sharpness, 0)
+
+        # 8.7. スキンブレンド (元の顔馴染ませ率)
+        if self.skin_blend > 0:
+            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.skin_blend * 0.5, crop_img_512, self.skin_blend * 0.5, 0)
+
+        # 8.8. 顔ミックス比率の物理的完全ブレンド (self.mix_ratio: 0.0 = 本人100%, 1.0 = 見本100%)
+        if self.mix_ratio < 0.99:
+            pred_bgr_512 = cv2.addWeighted(crop_img_512, 1.0 - self.mix_ratio, pred_bgr_512, self.mix_ratio, 0)
 
         # 9. 逆アフィン変換で元画像空間へ展開 (512px高解像度 インナーシームレス逆変換)
         IM512 = cv2.invertAffineTransform(M512)
