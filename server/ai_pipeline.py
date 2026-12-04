@@ -625,10 +625,6 @@ class AIFaceSwapPipeline:
         if self.skin_blend > 0:
             pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.skin_blend * 0.5, crop_img_512, self.skin_blend * 0.5, 0)
 
-        # 8.8. 顔ミックス比率の物理的完全ブレンド (self.mix_ratio: 0.0 = 本人100%, 1.0 = 見本100%)
-        if self.mix_ratio < 0.99:
-            pred_bgr_512 = cv2.addWeighted(crop_img_512, 1.0 - self.mix_ratio, pred_bgr_512, self.mix_ratio, 0)
-
         # 9. 逆アフィン変換で元画像空間へ展開 (512px高解像度 インナーシームレス逆変換)
         IM512 = cv2.invertAffineTransform(M512)
         h, w = img.shape[:2]
@@ -642,9 +638,10 @@ class AIFaceSwapPipeline:
         warped_valid = cv2.warpAffine(crop_valid_mask, IM512, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = np.expand_dims(warped_valid, axis=-1)
 
-        # 10. パーツマスク生成
+        # 10. パーツマスク生成 (顔ミックス比率による二重露光ブレ完全ゼロ化フェード)
         parts_mask = self._create_full_parts_mask(img.shape, face, kps)
-        final_parts_mask = parts_mask * warped_valid
+        effective_mix = float(np.clip(self.mix_ratio, 0.0, 1.0))
+        final_parts_mask = parts_mask * warped_valid * effective_mix
 
         result = (img.astype(np.float32) * (1.0 - final_parts_mask) + warped_swapped.astype(np.float32) * final_parts_mask).astype(np.uint8)
         return result
