@@ -144,9 +144,9 @@ class AIFaceSwapPipeline:
         self.enable_gfpgan = True      # GFPGAN超解像
         self.gfpgan_weight = 0.70      # GFPGAN復元強度 (70%で目元クッキリ)
         self.enable_face_parser = True # 手の透け防止オクルージョンマスク (MediaPipe)
-        self.exclude_mouth = True      # 口元・唇・歯の完全保護
+        self.exclude_mouth = False     # 口元・唇・歯の完全保護 (デフォルトOFF: 唇まで綺麗に変身)
         self.sharpness = 1.2           # シャープネス
-        self.skin_blend = 0.15         # 元の顔馴染ませ率
+        self.skin_blend = 0.50         # 元の顔馴染ませ率 (デフォルト50%最大値: 肌色完全同調)
         self.beauty_smooth = 0.50      # 美肌スムージング (陶器肌)
         self.beauty_whitening = 0.00   # トーンアップ美白
         self.concealer_strength = 1.00 # 口元影・髭ノイズ消去コンシーラー (デフォルト100%)
@@ -621,9 +621,14 @@ class AIFaceSwapPipeline:
             gaussian = cv2.GaussianBlur(pred_bgr_512, (0, 0), 1.5)
             pred_bgr_512 = cv2.addWeighted(pred_bgr_512, self.sharpness, gaussian, 1.0 - self.sharpness, 0)
 
-        # 8.7. スキンブレンド (元の顔馴染ませ率)
+        # 8.7. スキンブレンド (肌の血色トーンのみを本人の肌色に完全同調：パーツの二重写しブレを物理的ゼロ化)
         if self.skin_blend > 0:
-            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.skin_blend * 0.5, crop_img_512, self.skin_blend * 0.5, 0)
+            pred_lab = cv2.cvtColor(pred_bgr_512, cv2.COLOR_BGR2LAB).astype(np.float32)
+            ref_lab = cv2.cvtColor(crop_img_512, cv2.COLOR_BGR2LAB).astype(np.float32)
+            blend_w = float(self.skin_blend * 0.85)
+            pred_lab[:, :, 1] = pred_lab[:, :, 1] * (1.0 - blend_w) + ref_lab[:, :, 1] * blend_w
+            pred_lab[:, :, 2] = pred_lab[:, :, 2] * (1.0 - blend_w) + ref_lab[:, :, 2] * blend_w
+            pred_bgr_512 = cv2.cvtColor(np.clip(pred_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
         # 9. 逆アフィン変換で元画像空間へ展開 (512px高解像度 インナーシームレス逆変換)
         IM512 = cv2.invertAffineTransform(M512)

@@ -142,7 +142,7 @@ async function pushSettings() {
         gfpgan_weight: parseInt(sliderGFPGANWeight.value, 10) / 100.0,
         enable_poisson: togglePoisson ? togglePoisson.checked : true,
         enable_face_parser: toggleFaceParser.checked,
-        exclude_mouth: toggleExcludeMouth ? toggleExcludeMouth.checked : true,
+        exclude_mouth: toggleExcludeMouth ? toggleExcludeMouth.checked : false,
         sharpness: parseInt(sliderSharpness.value, 10) / 10.0,
         skin_blend: parseInt(sliderSkinBlend.value, 10) / 100.0,
         beauty_smooth: parseInt(sliderBeautySmooth.value, 10) / 100.0,
