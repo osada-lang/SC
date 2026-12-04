@@ -139,19 +139,19 @@ class AIFaceSwapPipeline:
         self.providers = self._get_optimal_providers()
         print(f"[AI Pipeline Pro] 使用プロバイダー: {self.providers}")
 
-        # パラメータ設定 (美形純度向上・白浮きゼロ・自然肌色デフォルト)
+        # パラメータ設定 (デフォルト最小値設定: スライダー操作で効果を劇的実感)
         self.mix_ratio = 0.80          # 顔ミックス比率 (ターゲット造形美を80%キープ)
-        self.enable_gfpgan = False     # GFPGAN超解像 (512pxネイティブのためデフォルトOFFで目元ブレ完全防止＆爆速化)
+        self.enable_gfpgan = False     # GFPGAN超解像 (デフォルトOFF)
         self.gfpgan_weight = 0.50      # GFPGAN復元強度
         self.enable_face_parser = True # 手の透け防止オクルージョンマスク (MediaPipe)
-        self.exclude_mouth = False     # 口元・唇・歯の完全保護 (デフォルトOFF: 唇まで綺麗に変身)
-        self.sharpness = 1.2           # シャープネス
-        self.skin_blend = 0.50         # 元の顔馴染ませ率 (デフォルト50%最大値: 肌色完全同調)
-        self.beauty_smooth = 0.50      # 美肌スムージング (陶器肌)
-        self.beauty_whitening = 0.00   # トーンアップ美白
-        self.concealer_strength = 1.00 # 口元影・髭ノイズ消去コンシーラー (デフォルト100%)
-        self.lip_tint = 0.35           # 血色リップグロス・ティント (0.0〜1.0)
-        self.blush_tint = 0.25         # ふんわり血色チーク (0.0〜1.0)
+        self.exclude_mouth = False     # 口元・唇・歯の完全保護 (デフォルトOFF)
+        self.sharpness = 1.0           # シャープネス (デフォルト最小 1.0x)
+        self.skin_blend = 0.50         # 元の顔馴染ませ率 (デフォルト50%最大値)
+        self.beauty_smooth = 0.00      # 美肌スムージング (デフォルト最小 0%)
+        self.beauty_whitening = 0.00   # トーンアップ美白 (デフォルト最小 0%)
+        self.concealer_strength = 0.00 # 口元影・髭ノイズ消去コンシーラー (デフォルト最小 0%)
+        self.lip_tint = 0.00           # 血色リップグロス・ティント (デフォルト最小 0%)
+        self.blush_tint = 0.00         # ふんわり血色チーク (デフォルト最小 0%)
 
         # 動的アダプティブEMA追従フィルター
         self.prev_kps = None
@@ -606,21 +606,22 @@ class AIFaceSwapPipeline:
         # 8.3. 女性配信者特化ビューティースイート (口元影・髭消しコンシーラー & ふんわり血色チーク)
         pred_bgr_512 = self._apply_female_beauty_suite(pred_bgr_512)
 
-        # 8.4. 美肌スムージング (陶器肌)
+        # 8.4. 美肌スムージング (512px高解像度 陶器肌フル対応)
         if self.beauty_smooth > 0:
-            smoothed = cv2.bilateralFilter(pred_bgr_512, d=7, sigmaColor=30, sigmaSpace=30)
-            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.beauty_smooth * 0.5, smoothed, self.beauty_smooth * 0.5, 0)
+            smoothed = cv2.bilateralFilter(pred_bgr_512, d=13, sigmaColor=85, sigmaSpace=85)
+            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.beauty_smooth * 0.85, smoothed, self.beauty_smooth * 0.85, 0)
 
         # 8.5. トーンアップ美白 (透明感)
         if self.beauty_whitening > 0:
             hsv = cv2.cvtColor(pred_bgr_512, cv2.COLOR_BGR2HSV).astype(np.float32)
-            hsv[:, :, 2] = np.clip(hsv[:, :, 2] * (1.0 + self.beauty_whitening * 0.15), 0, 255)
+            hsv[:, :, 2] = np.clip(hsv[:, :, 2] * (1.0 + self.beauty_whitening * 0.20), 0, 255)
             pred_bgr_512 = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
 
-        # 8.6. シャープネス強調
+        # 8.6. シャープネス強調 (512px高精細エッジ強調)
         if self.sharpness > 1.0:
-            gaussian = cv2.GaussianBlur(pred_bgr_512, (0, 0), 1.5)
-            pred_bgr_512 = cv2.addWeighted(pred_bgr_512, self.sharpness, gaussian, 1.0 - self.sharpness, 0)
+            gaussian = cv2.GaussianBlur(pred_bgr_512, (0, 0), 3.0)
+            gain = (self.sharpness - 1.0) * 1.5
+            pred_bgr_512 = np.clip(pred_bgr_512.astype(np.float32) + (pred_bgr_512.astype(np.float32) - gaussian.astype(np.float32)) * gain, 0, 255).astype(np.uint8)
 
         # 8.7. スキンブレンド (肌の血色トーンのみを本人の肌色に完全同調：パーツの二重写しブレを物理的ゼロ化)
         if self.skin_blend > 0:
