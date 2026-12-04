@@ -451,26 +451,26 @@ class AIFaceSwapPipeline:
     def _create_full_parts_mask(self, img_shape, face, kps):
         """
         目・眉・鼻・唇のインナーパーツ限定 シームレス楕円グラデーションマスク
-        輪郭の外側・アゴ下にお面のフチや段差を一切残さず、本人の地肌へ100%滑らかに溶け込ませる
+        こめかみ・額の生え際にお面のフチや髪の影を一切残さず、本人の地肌へ100%滑らかに溶け込ませる
         """
         h, w = img_shape[:2]
         mask = np.zeros((h, w), dtype=np.float32)
 
-        # 5点ランドマークの中心とスケールを計算
+        # 5点ランドマークの中心とスケールを計算 (インナーパーツに引き締め)
         center = kps.mean(axis=0)
-        box_w = np.linalg.norm(kps[0] - kps[1]) * 1.55
-        box_h = np.linalg.norm(kps[:2].mean(axis=0) - kps[3:].mean(axis=0)) * 2.30
+        box_w = np.linalg.norm(kps[0] - kps[1]) * 1.25
+        box_h = np.linalg.norm(kps[:2].mean(axis=0) - kps[3:].mean(axis=0)) * 1.85
 
         # アゴや生え際にお面フチが出ないよう、滑らかなインナー楕円を描画
         cv2.ellipse(
             mask,
-            (int(center[0]), int(center[1] + box_h * 0.05)),
-            (int(box_w * 0.95), int(box_h * 0.90)),
+            (int(center[0]), int(center[1] + box_h * 0.08)),
+            (int(box_w), int(box_h)),
             0, 0, 360, 1.0, -1
         )
 
         # 境界の超広域シームレス・ガウシアンフェザリング (お面のフチの物理的消滅)
-        final_mask = cv2.GaussianBlur(mask, (55, 55), 0)
+        final_mask = cv2.GaussianBlur(mask, (65, 65), 0)
 
         return np.expand_dims(final_mask, axis=-1)
 
@@ -595,9 +595,10 @@ class AIFaceSwapPipeline:
         IM512 = cv2.invertAffineTransform(M512)
         h, w = img.shape[:2]
 
+        # こめかみ・額の髪の影をカットし、純粋な顔面パーツ領域だけを滑らかに抽出
         crop_valid_mask = np.zeros((512, 512), dtype=np.float32)
-        cv2.ellipse(crop_valid_mask, (256, 260), (195, 225), 0, 0, 360, 1.0, -1)
-        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (51, 51), 0)
+        cv2.ellipse(crop_valid_mask, (256, 275), (160, 185), 0, 0, 360, 1.0, -1)
+        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (65, 65), 0)
 
         warped_swapped = cv2.warpAffine(pred_bgr_512, IM512, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = cv2.warpAffine(crop_valid_mask, IM512, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
