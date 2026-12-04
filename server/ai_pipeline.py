@@ -246,21 +246,21 @@ class AIFaceSwapPipeline:
             "lp_target_motion_points": None
         }
 
-        # LivePortrait 3Dモデル用キャッシュ事前計算 (1回だけ計算して爆速化)
+        # LivePortrait 3Dモデル用キャッシュ事前計算 (入力仕様: 256x256)
         if self.use_live_portrait and self.lp_feat_session is not None:
             try:
-                M512, _ = cv2.estimateAffinePartial2D(target_face.kps, ARCFACE_DST_512)
-                if M512 is not None:
-                    crop_512 = cv2.warpAffine(img, M512, (512, 512), borderMode=cv2.BORDER_REPLICATE)
-                    crop_rgb = cv2.cvtColor(crop_512, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                M256, _ = cv2.estimateAffinePartial2D(target_face.kps, ARCFACE_DST_256)
+                if M256 is not None:
+                    crop_256 = cv2.warpAffine(img, M256, (256, 256), borderMode=cv2.BORDER_REPLICATE)
+                    crop_rgb = cv2.cvtColor(crop_256, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
                     crop_blob = np.transpose(crop_rgb, (2, 0, 1))[np.newaxis, ...]
 
-                    # 1. Feature Volume 抽出
+                    # 1. Feature Volume 抽出 (256x256)
                     feat_input_name = self.lp_feat_session.get_inputs()[0].name
                     feat_volume = self.lp_feat_session.run(None, {feat_input_name: crop_blob})[0]
                     target_dict["lp_feature_volume"] = feat_volume
 
-                    # 2. ターゲットの基準モーション抽出
+                    # 2. ターゲットの基準モーション抽出 (256x256)
                     mot_input_name = self.lp_mot_session.get_inputs()[0].name
                     mot_out = self.lp_mot_session.run(None, {mot_input_name: crop_blob})
                     pitch, yaw, roll, scale, translation, expression, motion_points = mot_out[:7]
@@ -286,10 +286,10 @@ class AIFaceSwapPipeline:
             try:
                 img = cv2.imread(target_dict["image_path"])
                 target_face = target_dict["face"]
-                M512, _ = cv2.estimateAffinePartial2D(target_face.kps, ARCFACE_DST_512)
-                if img is not None and M512 is not None:
-                    crop_512 = cv2.warpAffine(img, M512, (512, 512), borderMode=cv2.BORDER_REPLICATE)
-                    crop_rgb = cv2.cvtColor(crop_512, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                M256, _ = cv2.estimateAffinePartial2D(target_face.kps, ARCFACE_DST_256)
+                if img is not None and M256 is not None:
+                    crop_256 = cv2.warpAffine(img, M256, (256, 256), borderMode=cv2.BORDER_REPLICATE)
+                    crop_rgb = cv2.cvtColor(crop_256, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
                     crop_blob = np.transpose(crop_rgb, (2, 0, 1))[np.newaxis, ...]
 
                     feat_input_name = self.lp_feat_session.get_inputs()[0].name
@@ -526,19 +526,22 @@ class AIFaceSwapPipeline:
             kps = self.prev_kps * (1.0 - alpha) + kps * alpha
         self.prev_kps = kps
 
-        # 1. 512px 基準アライメント行列
+        # 1. 256px モーション抽出用 & 512px ブレンド展開用アライメント行列
+        M256, _ = cv2.estimateAffinePartial2D(kps, ARCFACE_DST_256)
         M512, _ = cv2.estimateAffinePartial2D(kps, ARCFACE_DST_512)
-        if M512 is None:
+        if M256 is None or M512 is None:
             return img
 
-        # 2. カメラ顔のクロップ (512x512)
-        crop_img_512 = cv2.warpAffine(img, M512, (512, 512), borderMode=cv2.BORDER_REPLICATE)
-        crop_rgb = cv2.cvtColor(crop_img_512, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        crop_blob = np.transpose(crop_rgb, (2, 0, 1))[np.newaxis, ...]
+        # 2. モーション抽出用 256x256 クロップ & ブレンド用 512x512 クロップ
+        crop_img_256 = cv2.warpAffine(img, M256, (256, 256), borderMode=cv2.BORDER_REPLICATE)
+        crop_rgb_256 = cv2.cvtColor(crop_img_256, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        crop_blob_256 = np.transpose(crop_rgb_256, (2, 0, 1))[np.newaxis, ...]
 
-        # 3. カメラの3D頭部姿勢・表情モーション抽出
+        crop_img_512 = cv2.warpAffine(img, M512, (512, 512), borderMode=cv2.BORDER_REPLICATE)
+
+        # 3. カメラの3D頭部姿勢・表情モーション抽出 (256x256 入力)
         mot_input_name = self.lp_mot_session.get_inputs()[0].name
-        mot_out = self.lp_mot_session.run(None, {mot_input_name: crop_blob})
+        mot_out = self.lp_mot_session.run(None, {mot_input_name: crop_blob_256})
         pitch, yaw, roll, scale, translation, expression, motion_points = mot_out[:7]
 
         # 4. 3D回転行列の生成
@@ -621,17 +624,6 @@ class AIFaceSwapPipeline:
                 if target_data.get("lp_feature_volume") is not None:
                     for face in faces:
                         swapped_frame = self._drive_live_portrait_3d(swapped_frame, face, target_data)
-
-            # 12. 手のひら・指のオクルージョン保護
-            if self.enable_face_parser and self.mp_hands is not None:
-                hand_mask = self._detect_hand_mask_solid(frame)
-                if np.any(hand_mask > 0.05):
-                    swapped_frame = (swapped_frame.astype(np.float32) * (1.0 - hand_mask) + frame.astype(np.float32) * hand_mask).astype(np.uint8)
-
-        except Exception as e:
-            print(f"[AI Pipeline エラー] {e}")
-            swapped_frame = frame
-            faces = []
 
             # 12. 手のひら・指のオクルージョン保護
             if self.enable_face_parser and self.mp_hands is not None:
