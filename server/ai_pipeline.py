@@ -149,10 +149,10 @@ class AIFaceSwapPipeline:
         sess_opts.intra_op_num_threads = 4
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        # 1. 顔検出モデル (FaceAnalysis)
-        print("[AI Pipeline Pro] FaceAnalysis を初期化中...")
+        # 1. 顔検出モデル (FaceAnalysis - 512px高精細ランドマーク追従)
+        print("[AI Pipeline Pro] FaceAnalysis を初期化中 (512px高解像度 640x640 モード)...")
         self.app = FaceAnalysis(name="buffalo_l", allowed_modules=['detection', 'landmark_2d_106', 'recognition'])
-        self.app.prepare(ctx_id=0, det_size=(320, 320))
+        self.app.prepare(ctx_id=0, det_size=(640, 640))
 
         # 2. Inswapper 128 (Direct ONNX)
         inswapper_path = os.path.join(models_dir, "inswapper_128.onnx")
@@ -477,10 +477,10 @@ class AIFaceSwapPipeline:
 
             mask = np.clip(mask * (1.0 - mouth_mask_blur), 0.0, 1.0)
 
-        # 境界の広めフェザリング (首・頬との境界線を完全消去)
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        # 境界の広域フェザリング (512px高解像度向け 滑らかなグラデーション)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
         mask_inner = cv2.erode(mask, kernel, iterations=1)
-        mask_blurred = cv2.GaussianBlur(mask, (25, 25), 0)
+        mask_blurred = cv2.GaussianBlur(mask, (35, 35), 0)
         final_mask = np.maximum(mask_inner, mask_blurred)
 
         return np.expand_dims(final_mask, axis=-1)

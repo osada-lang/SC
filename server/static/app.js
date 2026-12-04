@@ -341,7 +341,7 @@ function startFastWebSocketStream() {
           inFlightCount = Math.max(0, inFlightCount - 1);
           sendTimestamps.shift();
         }
-      }, 'image/jpeg', 0.82);
+      }, 'image/jpeg', 0.90);
     }, 33);
   };
 
