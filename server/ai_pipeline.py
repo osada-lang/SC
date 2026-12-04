@@ -157,31 +157,7 @@ class AIFaceSwapPipeline:
         self.app = FaceAnalysis(name="buffalo_l", allowed_modules=['detection', 'landmark_2d_106', 'recognition'])
         self.app.prepare(ctx_id=0, det_size=(320, 320))
 
-        # 2. Inswapper 128 (Direct ONNX)
-        inswapper_path = os.path.join(models_dir, "inswapper_128.onnx")
-        if not os.path.exists(inswapper_path):
-            raise FileNotFoundError(f"モデルが見つかりません: {inswapper_path}")
-        
-        print("[AI Pipeline Pro] Inswapper ONNX セッションを初期化中...")
-        self.swapper_session = ort.InferenceSession(inswapper_path, providers=self.providers, sess_options=sess_opts)
-        inputs = self.swapper_session.get_inputs()
-        self.input_target_name = inputs[0].name
-        self.input_source_name = inputs[1].name
-        
-        # Inswapper E-map 行列取得
-        self.emap = None
-        try:
-            import onnx
-            model_proto = onnx.load(inswapper_path)
-            for init in model_proto.graph.initializer:
-                if init.name == 'emap':
-                    self.emap = onnx.numpy_helper.to_array(init)
-                    print(f"[AI Pipeline Pro] Inswapper emap 行列ロード成功: {self.emap.shape}")
-                    break
-        except Exception as e:
-            print(f"[AI Pipeline Pro] emap 抽出警告: {e}")
-
-        # 3. LivePortrait 3D表情駆動本格エンジン (ステップB)
+        # 2. LivePortrait 3D表情駆動本格エンジン (512px単一エンジン)
         lp_feat_path = os.path.join(models_dir, "live_portrait_feature_extractor.onnx")
         lp_mot_path = os.path.join(models_dir, "live_portrait_motion_extractor.onnx")
         lp_gen_path = os.path.join(models_dir, "live_portrait_generator.onnx")
@@ -192,33 +168,16 @@ class AIFaceSwapPipeline:
 
         if os.path.exists(lp_feat_path) and os.path.exists(lp_mot_path) and os.path.exists(lp_gen_path):
             try:
-                print("[AI Pipeline Pro] LivePortrait 3D立体表情駆動エンジンを初期化中...")
+                print("[AI Pipeline Pro] LivePortrait 3D (512px単一エンジン) を初期化中...")
                 self.lp_feat_session = ort.InferenceSession(lp_feat_path, providers=self.providers, sess_options=sess_opts)
                 self.lp_mot_session = ort.InferenceSession(lp_mot_path, providers=self.providers, sess_options=sess_opts)
                 self.lp_gen_session = ort.InferenceSession(lp_gen_path, providers=self.providers, sess_options=sess_opts)
                 self.use_live_portrait = True
-                print("🚀 [AI Pipeline Pro] LivePortrait 3D立体表情駆動本格エンジンスワップ完了！")
+                print("🚀 [AI Pipeline Pro] 512px LivePortrait 3D 単一エンジン稼働準備完了！")
             except Exception as e:
-                print(f"[AI Pipeline Pro] LivePortrait 初期化警告: {e}")
-
-        # 4. Ghost 256 (カメレオンAI同系列 本命モデル) & ArcFace Converter
-        ghost_path = os.path.join(models_dir, "ghost_2_256.onnx")
-        converter_path = os.path.join(models_dir, "arcface_converter_ghost.onnx")
-        self.use_ghost = False
-        self.ghost_session = None
-        self.converter_session = None
-
-        if os.path.exists(ghost_path) and os.path.exists(converter_path):
-            try:
-                print("[AI Pipeline Pro] Ghost 256 (カメレオンAI同系列モデル) を初期化中...")
-                self.ghost_session = ort.InferenceSession(ghost_path, providers=self.providers, sess_options=sess_opts)
-                self.converter_session = ort.InferenceSession(converter_path, providers=self.providers, sess_options=sess_opts)
-                self.ghost_target_name = self.ghost_session.get_inputs()[0].name
-                self.ghost_source_name = self.ghost_session.get_inputs()[1].name
-                self.use_ghost = True
-                print("🎉 [AI Pipeline Pro] Ghost 256 (カメレオンAI同系列) エンジンスワップ完了！")
-            except Exception as e:
-                print(f"[AI Pipeline Pro] Ghost 256 初期化警告: {e}")
+                print(f"[AI Pipeline Pro] LivePortrait 512px 初期化警告: {e}")
+        else:
+            print("[AI Pipeline Pro] ⚠️ 512pxモデル未検出。顔交換はバイパスされます (128/256px完全撤廃)")
 
         # 4. GFPGAN v1.4 超解像モデル (512px)
         gfpgan_path = os.path.join(models_dir, "GFPGANv1.4.onnx")
@@ -396,9 +355,7 @@ class AIFaceSwapPipeline:
             "lip_tint": self.lip_tint,
             "blush_tint": self.blush_tint,
             "active_engine": (
-                "LivePortrait 3D (立体表情駆動本格エンジン)" if self.use_live_portrait else (
-                    "Ghost 256 (カメレオンAI同系列モデル)" if self.use_ghost else "Inswapper 128"
-                )
+                "LivePortrait 3D (512pxネイティブ立体エンジン)" if self.use_live_portrait else "512px未準備 (顔交換オフ・素通し)"
             ),
             "providers": self.providers
         }
@@ -557,177 +514,9 @@ class AIFaceSwapPipeline:
         except Exception:
             return np.zeros((h, w, 1), dtype=np.float32)
 
-    def _swap_face_direct(self, img: np.ndarray, face, latent_embedding: np.ndarray) -> np.ndarray:
-        """
-        カメレオンAI完全同等 自然肌色エンジン (白浮きゼロ・地肌同化)
-        """
-        # A. 動的アダプティブEMA追従フィルター
-        kps = face.kps
-        if self.prev_kps is not None:
-            velocity = np.linalg.norm(kps - self.prev_kps)
-            alpha = np.clip(0.65 + (velocity / 20.0) * 0.30, 0.65, 0.95)
-            kps = self.prev_kps * (1.0 - alpha) + kps * alpha
-        self.prev_kps = kps
-
-        # 1. 128px 基準アライメント行列
-        M128, _ = cv2.estimateAffinePartial2D(kps, ARCFACE_DST_128)
-        if M128 is None:
-            return img
-
-        # 2. クロップ (128x128)
-        crop_img_128 = cv2.warpAffine(img, M128, (128, 128), borderMode=cv2.BORDER_REPLICATE)
-        
-        # 3. Inswapper 推論
-        crop_rgb = cv2.cvtColor(crop_img_128, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        blob = np.transpose(crop_rgb, (2, 0, 1))[np.newaxis, ...]
-
-        source_emb = latent_embedding.reshape(1, -1)
-        if self.emap is not None:
-            source_emb = np.dot(source_emb, self.emap)
-            source_emb /= np.linalg.norm(source_emb)
-
-        pred = self.swapper_session.run(None, {
-            self.input_target_name: blob,
-            self.input_source_name: source_emb.astype(np.float32)
-        })[0]
-
-        pred_img = np.squeeze(pred, axis=0).transpose(1, 2, 0)
-        pred_bgr = cv2.cvtColor(np.clip(pred_img * 255.0, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
-
-        # 4. 【最重要】Reinhard LABカラーマッチング (本人の肌色・明度・血色感に100%完全同化)
-        pred_bgr = apply_reinhard_color_transfer(pred_bgr, crop_img_128)
-
-        # 5. GFPGAN 512px 超解像 (毛穴・まつ毛・瞳の高精細化)
-        use_gfpgan = (self.enable_gfpgan and self.gfpgan_session is not None)
-        if use_gfpgan:
-            pred_512 = cv2.resize(pred_bgr, (512, 512), interpolation=cv2.INTER_CUBIC)
-            enhanced_512 = self._enhance_face_gfpgan(pred_512)
-            pred_bgr = cv2.resize(enhanced_512, (128, 128), interpolation=cv2.INTER_AREA)
-
-        # 6. 瞳・目元限定マイクロシャープネス
-        pred_bgr = self._apply_eye_micro_sharpness(pred_bgr)
-
-        # 7. 美肌スムージング (陶器肌)
-        if self.beauty_smooth > 0:
-            smoothed = cv2.bilateralFilter(pred_bgr, d=7, sigmaColor=30, sigmaSpace=30)
-            pred_bgr = cv2.addWeighted(pred_bgr, 1.0 - self.beauty_smooth * 0.5, smoothed, self.beauty_smooth * 0.5, 0)
-
-        # 8. 女性配信者特化ビューティースイート (口元影・髭消しコンシーラー ＆ 血色チーク)
-        pred_bgr = self._apply_female_beauty_suite(pred_bgr)
-
-        # 9. トーンアップ美白 (白浮きを防ぐ微細調整)
-        if self.beauty_whitening > 0:
-            hsv = cv2.cvtColor(pred_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
-            hsv[:, :, 2] = np.clip(hsv[:, :, 2] * (1.0 + self.beauty_whitening * 0.10), 0, 255)
-            pred_bgr = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-
-        # 10. シャープネス強調
-        if self.sharpness > 1.0:
-            gaussian = cv2.GaussianBlur(pred_bgr, (0, 0), 1.5)
-            pred_bgr = cv2.addWeighted(pred_bgr, self.sharpness, gaussian, 1.0 - self.sharpness, 0)
-
-        # 10. 逆アフィン変換で元画像空間へ展開
-        IM = cv2.invertAffineTransform(M128)
-        h, w = img.shape[:2]
-        
-        crop_valid_mask = np.zeros((128, 128), dtype=np.float32)
-        cv2.circle(crop_valid_mask, (64, 64), 58, 1.0, -1)
-        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (11, 11), 0)
-        
-        warped_swapped = cv2.warpAffine(pred_bgr, IM, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        warped_valid = cv2.warpAffine(crop_valid_mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        warped_valid = np.expand_dims(warped_valid, axis=-1)
-
-        # 11. パーツマスク生成 (お面感を消し去る自然なグラデーション)
-        parts_mask = self._create_full_parts_mask(img.shape, face, kps)
-        final_parts_mask = parts_mask * warped_valid
-
-        # 最終ブレンド合成
-        result = (img.astype(np.float32) * (1.0 - final_parts_mask) + warped_swapped.astype(np.float32) * final_parts_mask).astype(np.uint8)
-        return result
-
-    def _swap_face_ghost_256(self, img: np.ndarray, face, latent_embedding: np.ndarray) -> np.ndarray:
-        """
-        Ghost 256 顔交換エンジン (カメレオンAI ghost-live 同系列本命モデル)
-        """
-        kps = face.kps
-        if self.prev_kps is not None:
-            velocity = np.linalg.norm(kps - self.prev_kps)
-            alpha = np.clip(0.65 + (velocity / 20.0) * 0.30, 0.65, 0.95)
-            kps = self.prev_kps * (1.0 - alpha) + kps * alpha
-        self.prev_kps = kps
-
-        # 1. 256px 基準アライメント行列
-        M256, _ = cv2.estimateAffinePartial2D(kps, ARCFACE_DST_256)
-        if M256 is None:
-            return img
-
-        # 2. クロップ (256x256)
-        crop_img_256 = cv2.warpAffine(img, M256, (256, 256), borderMode=cv2.BORDER_REPLICATE)
-
-        # 3. 前処理 (Ghost正規化: mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
-        crop_rgb = cv2.cvtColor(crop_img_256, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        norm_rgb = (crop_rgb - 0.5) / 0.5
-        blob_256 = np.transpose(norm_rgb, (2, 0, 1))[np.newaxis, ...]
-
-        # 4. 特徴量変換 (ArcFace ➔ Ghost Converter)
-        source_emb = latent_embedding.reshape(1, -1).astype(np.float32)
-        converted_emb = self.converter_session.run(None, {'input': source_emb})[0]
-        converted_emb = converted_emb.reshape(1, -1)
-        converted_emb = converted_emb / (np.linalg.norm(converted_emb) + 1e-6)
-
-        # 5. Ghost 256 推論
-        pred = self.ghost_session.run(None, {
-            self.ghost_target_name: blob_256,
-            self.ghost_source_name: converted_emb
-        })[0][0]
-
-        # 6. 逆正規化 (Ghost正規デコード: pred * 0.5 + 0.5 ➔ BGR 256x256)
-        pred_rgb = (np.transpose(pred, (1, 2, 0)) * 0.5 + 0.5).clip(0, 1)
-        pred_bgr_256 = (pred_rgb[:, :, ::-1] * 255.0).astype(np.uint8)
-
-        # 7. 地肌同調カラーマッチング (本人の肌色・明度・血色感に100%完全同化)
-        pred_bgr_256 = apply_reinhard_color_transfer(pred_bgr_256, crop_img_256)
-
-        # 8. GFPGAN 512px 超解像 (毛穴・まつ毛・瞳の高精細化)
-        use_gfpgan = (self.enable_gfpgan and self.gfpgan_session is not None)
-        if use_gfpgan:
-            pred_512 = cv2.resize(pred_bgr_256, (512, 512), interpolation=cv2.INTER_CUBIC)
-            enhanced_512 = self._enhance_face_gfpgan(pred_512)
-            pred_bgr_256 = cv2.resize(enhanced_512, (256, 256), interpolation=cv2.INTER_AREA)
-
-        # 9. 瞳・目元限定マイクロシャープネス
-        pred_bgr_256 = self._apply_eye_micro_sharpness(pred_bgr_256)
-
-        # 10. 美肌スムージング (陶器肌) ＆ ビューティースイート (髭消し・チーク)
-        if self.beauty_smooth > 0:
-            smoothed = cv2.bilateralFilter(pred_bgr_256, d=7, sigmaColor=30, sigmaSpace=30)
-            pred_bgr_256 = cv2.addWeighted(pred_bgr_256, 1.0 - self.beauty_smooth * 0.5, smoothed, self.beauty_smooth * 0.5, 0)
-
-        pred_bgr_256 = self._apply_female_beauty_suite(pred_bgr_256)
-
-        # 11. 逆アフィン変換で元画像空間へ展開 (256px逆変換)
-        IM256 = cv2.invertAffineTransform(M256)
-        h, w = img.shape[:2]
-
-        crop_valid_mask = np.zeros((256, 256), dtype=np.float32)
-        cv2.ellipse(crop_valid_mask, (128, 130), (98, 112), 0, 0, 360, 1.0, -1)
-        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (25, 25), 0)
-
-        warped_swapped = cv2.warpAffine(pred_bgr_256, IM256, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        warped_valid = cv2.warpAffine(crop_valid_mask, IM256, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        warped_valid = np.expand_dims(warped_valid, axis=-1)
-
-        # 12. パーツマスク生成 (口元除外を含む)
-        parts_mask = self._create_full_parts_mask(img.shape, face, kps)
-        final_parts_mask = parts_mask * warped_valid
-
-        result = (img.astype(np.float32) * (1.0 - final_parts_mask) + warped_swapped.astype(np.float32) * final_parts_mask).astype(np.uint8)
-        return result
-
     def _drive_live_portrait_3d(self, img: np.ndarray, face, target_data: dict) -> np.ndarray:
         """
-        LivePortrait 3D立体表情駆動エンジン (ステップB 本格3D)
+        LivePortrait 3D立体表情駆動エンジン (512px単一エンジン)
         見本写真を3D空間でリアルタイムに表情駆動させ、首の角度や笑顔に立体同期
         """
         kps = face.kps
@@ -762,13 +551,21 @@ class AIFaceSwapPipeline:
         feat_volume = target_data.get("lp_feature_volume")
         target_motion_points = target_data.get("lp_target_motion_points")
 
-        # 6. LivePortrait 3D Generator 推論
+        # 6. LivePortrait 3D Generator 推論 (正規テンソル名マッチング)
         gen_inputs = self.lp_gen_session.get_inputs()
-        gen_out = self.lp_gen_session.run(None, {
-            gen_inputs[0].name: feat_volume,
-            gen_inputs[1].name: source_motion_points,
-            gen_inputs[2].name: target_motion_points
-        })[0][0]
+        input_dict = {}
+        for inp in gen_inputs:
+            name_lower = inp.name.lower()
+            if 'feature' in name_lower:
+                input_dict[inp.name] = feat_volume
+            elif 'source' in name_lower:
+                input_dict[inp.name] = source_motion_points
+            elif 'target' in name_lower:
+                input_dict[inp.name] = target_motion_points
+            else:
+                input_dict[inp.name] = feat_volume
+
+        gen_out = self.lp_gen_session.run(None, input_dict)[0][0]
 
         # 7. 逆正規化 (512x512 BGR)
         pred_rgb = (np.transpose(gen_out, (1, 2, 0))).clip(0, 1)
@@ -777,7 +574,7 @@ class AIFaceSwapPipeline:
         # 8. 地肌同調カラーマッチング & 美肌
         pred_bgr_512 = apply_reinhard_color_transfer(pred_bgr_512, crop_img_512)
 
-        # 8.5. 顔ミックス比率のリアルタイム・ブレンド (self.mix_ratio: 0.0 = 本人100%, 1.0 = 見本100%)
+        # 8.5. 顔ミックス比率の物理的完全ブレンド (self.mix_ratio: 0.0 = 本人100%, 1.0 = 見本100%)
         if self.mix_ratio < 0.99:
             pred_bgr_512 = cv2.addWeighted(crop_img_512, 1.0 - self.mix_ratio, pred_bgr_512, self.mix_ratio, 0)
 
@@ -789,7 +586,6 @@ class AIFaceSwapPipeline:
         IM512 = cv2.invertAffineTransform(M512)
         h, w = img.shape[:2]
 
-        # お面のフチが出ないよう、フェイスラインの内側で自然に溶け込ませる楕円マスク
         crop_valid_mask = np.zeros((512, 512), dtype=np.float32)
         cv2.ellipse(crop_valid_mask, (256, 260), (195, 225), 0, 0, 360, 1.0, -1)
         crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (51, 51), 0)
@@ -798,7 +594,7 @@ class AIFaceSwapPipeline:
         warped_valid = cv2.warpAffine(crop_valid_mask, IM512, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = np.expand_dims(warped_valid, axis=-1)
 
-        # 10. パーツマスク生成 (口元除外を含む)
+        # 10. パーツマスク生成
         parts_mask = self._create_full_parts_mask(img.shape, face, kps)
         final_parts_mask = parts_mask * warped_valid
 
@@ -815,22 +611,27 @@ class AIFaceSwapPipeline:
             faces = self.app.get(frame)
             swapped_frame = frame.copy()
             
-            if len(faces) > 0:
+            # 512px LivePortrait 3D 単一エンジンのみで動作 (128/256pxフォールバックは完全廃止)
+            if len(faces) > 0 and self.use_live_portrait and self.lp_gen_session is not None:
                 target_data = self.targets.get(self.current_target_id, {})
-                for face in faces:
-                    target_emb = self.current_target_face.normed_embedding
-                    source_emb = face.normed_embedding
-                    
-                    # SLERP による真の潜在モーフィング
-                    blended_emb = slerp_vectors(source_emb, target_emb, self.mix_ratio)
+                if target_data.get("lp_feature_volume") is None and self.current_target_id:
+                    self.select_target(self.current_target_id)
+                    target_data = self.targets.get(self.current_target_id, {})
 
-                    # LivePortrait 3D、Ghost 256、または Inswapper 128
-                    if self.use_live_portrait and self.lp_gen_session is not None and target_data.get("lp_feature_volume") is not None:
+                if target_data.get("lp_feature_volume") is not None:
+                    for face in faces:
                         swapped_frame = self._drive_live_portrait_3d(swapped_frame, face, target_data)
-                    elif self.use_ghost and self.ghost_session is not None:
-                        swapped_frame = self._swap_face_ghost_256(swapped_frame, face, blended_emb)
-                    else:
-                        swapped_frame = self._swap_face_direct(swapped_frame, face, blended_emb)
+
+            # 12. 手のひら・指のオクルージョン保護
+            if self.enable_face_parser and self.mp_hands is not None:
+                hand_mask = self._detect_hand_mask_solid(frame)
+                if np.any(hand_mask > 0.05):
+                    swapped_frame = (swapped_frame.astype(np.float32) * (1.0 - hand_mask) + frame.astype(np.float32) * hand_mask).astype(np.uint8)
+
+        except Exception as e:
+            print(f"[AI Pipeline エラー] {e}")
+            swapped_frame = frame
+            faces = []
 
             # 12. 手のひら・指のオクルージョン保護
             if self.enable_face_parser and self.mp_hands is not None:
