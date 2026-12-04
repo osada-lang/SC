@@ -65,23 +65,26 @@ def slerp_vectors(v0: np.ndarray, v1: np.ndarray, t: float, dot_threshold=0.9995
 
 
 # =====================================================================
-# 2. 完全同化 Reinhard LAB カラー ＆ ライティングマッチング (お面感・白浮きの完全消滅)
+# 2. 完全同化 自然肌色 LAB カラーマッチング (赤黒さ・白浮きの完全消滅)
 # =====================================================================
 def apply_reinhard_color_transfer(swapped_crop: np.ndarray, original_crop: np.ndarray) -> np.ndarray:
     """
-    ターゲット顔の色・明るさ・血色感を、配信者自身の首・頬・部屋の照明に100%完全同化させる数学的変換
+    ターゲット顔の色・明るさ・血色感を、配信者自身の首・頬・部屋の照明に自然に同化 (赤黒さの過剰ゲインを排除)
     """
     try:
         src_lab = cv2.cvtColor(swapped_crop, cv2.COLOR_BGR2LAB).astype(np.float32)
         ref_lab = cv2.cvtColor(original_crop, cv2.COLOR_BGR2LAB).astype(np.float32)
 
-        src_mean, src_std = src_lab.mean(axis=(0, 1)), src_lab.std(axis=(0, 1)) + 1e-5
-        ref_mean, ref_std = ref_lab.mean(axis=(0, 1)), ref_lab.std(axis=(0, 1)) + 1e-5
+        src_mean = src_lab.mean(axis=(0, 1))
+        ref_mean = ref_lab.mean(axis=(0, 1))
 
-        # 各チャンネル (L:明度, A:緑-赤, B:青-黄) の平均・分散を本人の肌に完全一致
-        matched_lab = (src_lab - src_mean) * (ref_std / src_std) + ref_mean
-        matched_lab = np.clip(matched_lab, 0, 255).astype(np.uint8)
-        return cv2.cvtColor(matched_lab, cv2.COLOR_LAB2BGR)
+        # 赤黒い変色を防ぐソフト同調 (色相の極端なオーバーフローを完全抑制)
+        matched_lab = src_lab.copy()
+        matched_lab[:, :, 0] = np.clip(src_lab[:, :, 0] - src_mean[0] + ref_mean[0], 0, 255)
+        matched_lab[:, :, 1] = np.clip(src_lab[:, :, 1] * 0.40 + (src_lab[:, :, 1] - src_mean[1] + ref_mean[1]) * 0.60, 0, 255)
+        matched_lab[:, :, 2] = np.clip(src_lab[:, :, 2] * 0.40 + (src_lab[:, :, 2] - src_mean[2] + ref_mean[2]) * 0.60, 0, 255)
+
+        return cv2.cvtColor(matched_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
     except Exception:
         return swapped_crop
 
@@ -149,10 +152,10 @@ class AIFaceSwapPipeline:
         sess_opts.intra_op_num_threads = 4
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        # 1. 顔検出モデル (FaceAnalysis - 512px高精細ランドマーク追従)
-        print("[AI Pipeline Pro] FaceAnalysis を初期化中 (512px高解像度 640x640 モード)...")
+        # 1. 顔検出モデル (FaceAnalysis - 爆速リアルタイム30FPS最適化)
+        print("[AI Pipeline Pro] FaceAnalysis を初期化中 (リアルタイム30FPS最適化モード)...")
         self.app = FaceAnalysis(name="buffalo_l", allowed_modules=['detection', 'landmark_2d_106', 'recognition'])
-        self.app.prepare(ctx_id=0, det_size=(640, 640))
+        self.app.prepare(ctx_id=0, det_size=(320, 320))
 
         # 2. Inswapper 128 (Direct ONNX)
         inswapper_path = os.path.join(models_dir, "inswapper_128.onnx")
@@ -448,40 +451,27 @@ class AIFaceSwapPipeline:
 
     def _create_full_parts_mask(self, img_shape, face, kps):
         """
-        目・眉・鼻・唇・口角を包み込むインナーパーツマスク (輪郭・アゴの地肌と100%一体化)
+        目・眉・鼻・唇のインナーパーツ限定 シームレス楕円グラデーションマスク
+        輪郭の外側・アゴ下にお面のフチや段差を一切残さず、本人の地肌へ100%滑らかに溶け込ませる
         """
         h, w = img_shape[:2]
         mask = np.zeros((h, w), dtype=np.float32)
 
-        if hasattr(face, 'landmark_2d_106') and face.landmark_2d_106 is not None:
-            pts = face.landmark_2d_106.astype(np.int32)
-            hull = cv2.convexHull(pts)
-        else:
-            center = kps.mean(axis=0)
-            expanded = center + (kps - center) * 1.45
-            hull = cv2.convexHull(expanded.astype(np.int32))
+        # 5点ランドマークの中心とスケールを計算
+        center = kps.mean(axis=0)
+        box_w = np.linalg.norm(kps[0] - kps[1]) * 1.55
+        box_h = np.linalg.norm(kps[:2].mean(axis=0) - kps[3:].mean(axis=0)) * 2.30
 
-        cv2.fillConvexPoly(mask, hull, 1.0)
+        # アゴや生え際にお面フチが出ないよう、滑らかなインナー楕円を描画
+        cv2.ellipse(
+            mask,
+            (int(center[0]), int(center[1] + box_h * 0.05)),
+            (int(box_w * 0.95), int(box_h * 0.90)),
+            0, 0, 360, 1.0, -1
+        )
 
-        # 口元除外処理 (唇・歯・口角をマスクから自然にくり抜き)
-        if self.exclude_mouth and hasattr(face, 'landmark_2d_106') and face.landmark_2d_106 is not None:
-            lmk = face.landmark_2d_106.astype(np.int32)
-            mouth_indices = list(range(52, min(72, len(lmk))))
-            mouth_pts = lmk[mouth_indices]
-            
-            mouth_hull = cv2.convexHull(mouth_pts)
-            mouth_mask = np.zeros((h, w), dtype=np.uint8)
-            cv2.fillConvexPoly(mouth_mask, mouth_hull, 255)
-            mouth_mask = cv2.dilate(mouth_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
-            mouth_mask_blur = cv2.GaussianBlur(mouth_mask, (15, 15), 0) / 255.0
-
-            mask = np.clip(mask * (1.0 - mouth_mask_blur), 0.0, 1.0)
-
-        # 境界の広域フェザリング (512px高解像度向け 滑らかなグラデーション)
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
-        mask_inner = cv2.erode(mask, kernel, iterations=1)
-        mask_blurred = cv2.GaussianBlur(mask, (35, 35), 0)
-        final_mask = np.maximum(mask_inner, mask_blurred)
+        # 境界の超広域シームレス・ガウシアンフェザリング (お面のフチの物理的消滅)
+        final_mask = cv2.GaussianBlur(mask, (55, 55), 0)
 
         return np.expand_dims(final_mask, axis=-1)
 
@@ -553,11 +543,8 @@ class AIFaceSwapPipeline:
         # 2. クロップ (128x128)
         crop_img_128 = cv2.warpAffine(img, M128, (128, 128), borderMode=cv2.BORDER_REPLICATE)
         
-        # 3. AI入力前・髭テクスチャ完全消滅フィルター (Inswapperが髭を生成しないよう前処理)
-        crop_ai_input = cleanse_pre_inswapper_stubble(crop_img_128.copy())
-
-        # 4. Inswapper 推論
-        crop_rgb = cv2.cvtColor(crop_ai_input, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        # 3. Inswapper 推論
+        crop_rgb = cv2.cvtColor(crop_img_128, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         blob = np.transpose(crop_rgb, (2, 0, 1))[np.newaxis, ...]
 
         source_emb = latent_embedding.reshape(1, -1)
@@ -690,8 +677,8 @@ class AIFaceSwapPipeline:
         h, w = img.shape[:2]
 
         crop_valid_mask = np.zeros((256, 256), dtype=np.float32)
-        cv2.circle(crop_valid_mask, (128, 128), 118, 1.0, -1)
-        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (15, 15), 0)
+        cv2.ellipse(crop_valid_mask, (128, 130), (98, 112), 0, 0, 360, 1.0, -1)
+        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (25, 25), 0)
 
         warped_swapped = cv2.warpAffine(pred_bgr_256, IM256, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = cv2.warpAffine(crop_valid_mask, IM256, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
@@ -760,13 +747,14 @@ class AIFaceSwapPipeline:
             smoothed = cv2.bilateralFilter(pred_bgr_512, d=7, sigmaColor=30, sigmaSpace=30)
             pred_bgr_512 = cv2.addWeighted(pred_bgr_512, 1.0 - self.beauty_smooth * 0.4, smoothed, self.beauty_smooth * 0.4, 0)
 
-        # 9. 逆アフィン変換で元画像空間へ展開 (512px高解像度逆変換)
+        # 9. 逆アフィン変換で元画像空間へ展開 (512px高解像度 インナーシームレス逆変換)
         IM512 = cv2.invertAffineTransform(M512)
         h, w = img.shape[:2]
 
+        # お面のフチが出ないよう、フェイスラインの内側で自然に溶け込ませる楕円マスク
         crop_valid_mask = np.zeros((512, 512), dtype=np.float32)
-        cv2.circle(crop_valid_mask, (256, 256), 235, 1.0, -1)
-        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (25, 25), 0)
+        cv2.ellipse(crop_valid_mask, (256, 260), (195, 225), 0, 0, 360, 1.0, -1)
+        crop_valid_mask = cv2.GaussianBlur(crop_valid_mask, (51, 51), 0)
 
         warped_swapped = cv2.warpAffine(pred_bgr_512, IM512, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         warped_valid = cv2.warpAffine(crop_valid_mask, IM512, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
