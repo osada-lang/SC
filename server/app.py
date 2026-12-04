@@ -27,23 +27,22 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 os.makedirs(TARGETS_DIR, exist_ok=True)
 os.makedirs(STATIC_DIR, exist_ok=True)
 
-# デフォルトターゲット初期化
-default_target = os.path.join(PROJECT_ROOT, "target.jpg")
-if os.path.exists(default_target) and not os.path.exists(os.path.join(TARGETS_DIR, "default.jpg")):
-    shutil.copy(default_target, os.path.join(TARGETS_DIR, "default.jpg"))
+# AIパイプライン初期化 (固定デフォルト顔の完全撤廃)
+pipeline = AIFaceSwapPipeline(models_dir=MODELS_DIR, default_target_path=None)
 
-# AIパイプライン初期化
-pipeline = AIFaceSwapPipeline(
-    models_dir=MODELS_DIR,
-    default_target_path=os.path.join(TARGETS_DIR, "default.jpg") if os.path.exists(os.path.join(TARGETS_DIR, "default.jpg")) else None
-)
-
-# 登録ターゲット画像の自動読み込み
+# 登録ターゲット画像の自動読み込み (default.jpgなどの古い初期固定顔は除外)
 for filename in os.listdir(TARGETS_DIR):
     if filename.lower().endswith(('.jpg', '.jpeg', '.png')):
         tid = os.path.splitext(filename)[0]
+        if tid == "default" or tid == "target":
+            continue
         if tid not in pipeline.targets:
             pipeline.set_target_from_file(tid, os.path.join(TARGETS_DIR, filename))
+
+# 利用可能なターゲットがあれば最初のユーザー登録画像をアクティブに設定
+if pipeline.targets and not pipeline.current_target_id:
+    first_tid = list(pipeline.targets.keys())[0]
+    pipeline.select_target(first_tid)
 
 app = FastAPI(title="LiveChat AI Face Swap Server")
 
