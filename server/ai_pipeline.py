@@ -41,6 +41,14 @@ ARCFACE_DST_512 = ARCFACE_DST_112 * (512.0 / 112.0)
 # =====================================================================
 # 1. SLERP (球面線形補間: 潜在空間での歪みのない顔モーフィング)
 # =====================================================================
+def extract_euler_rotation(pitch, yaw, roll) -> np.ndarray:
+    """LivePortrait 3D頭部姿勢 (Pitch/Yaw/Roll) の安全な回転行列抽出"""
+    p_val = float(np.asarray(pitch).flat[0])
+    y_val = float(np.asarray(yaw).flat[0])
+    r_val = float(np.asarray(roll).flat[0])
+    rot = scipy.spatial.transform.Rotation.from_euler('xyz', [p_val, y_val, r_val], degrees=True).as_matrix()
+    return rot.astype(np.float32)
+
 def slerp_vectors(v0: np.ndarray, v1: np.ndarray, t: float, dot_threshold=0.9995) -> np.ndarray:
     v0_norm = v0 / np.linalg.norm(v0)
     v1_norm = v1 / np.linalg.norm(v1)
@@ -265,7 +273,7 @@ class AIFaceSwapPipeline:
                     mot_out = self.lp_mot_session.run(None, {mot_input_name: crop_blob})
                     pitch, yaw, roll, scale, translation, expression, motion_points = mot_out[:7]
 
-                    rot = scipy.spatial.transform.Rotation.from_euler('xyz', [float(pitch[0][0]), float(yaw[0][0]), float(roll[0][0])], degrees=True).as_matrix().astype(np.float32)
+                    rot = extract_euler_rotation(pitch, yaw, roll)
                     target_motion_points = scale * (motion_points @ rot.T + expression) + translation
                     target_dict["lp_target_motion_points"] = target_motion_points
                     print(f"✓ [LivePortrait] ターゲット「{target_id}」の3D立体特徴量キャッシュ完了！")
@@ -300,7 +308,7 @@ class AIFaceSwapPipeline:
                     mot_out = self.lp_mot_session.run(None, {mot_input_name: crop_blob})
                     pitch, yaw, roll, scale, translation, expression, motion_points = mot_out[:7]
 
-                    rot = scipy.spatial.transform.Rotation.from_euler('xyz', [float(pitch[0][0]), float(yaw[0][0]), float(roll[0][0])], degrees=True).as_matrix().astype(np.float32)
+                    rot = extract_euler_rotation(pitch, yaw, roll)
                     target_dict["lp_target_motion_points"] = scale * (motion_points @ rot.T + expression) + translation
                     print(f"✓ [LivePortrait] ターゲット「{target_id}」の3D特徴量を即座に生成完了！")
             except Exception as e:
@@ -545,9 +553,7 @@ class AIFaceSwapPipeline:
         pitch, yaw, roll, scale, translation, expression, motion_points = mot_out[:7]
 
         # 4. 3D回転行列の生成
-        rot = scipy.spatial.transform.Rotation.from_euler(
-            'xyz', [float(pitch[0][0]), float(yaw[0][0]), float(roll[0][0])], degrees=True
-        ).as_matrix().astype(np.float32)
+        rot = extract_euler_rotation(pitch, yaw, roll)
         source_motion_points = scale * (motion_points @ rot.T + expression) + translation
 
         # 5. ターゲットのキャッシュデータ取得
