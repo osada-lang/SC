@@ -216,10 +216,8 @@ async def api_get_targets():
 @app.post("/api/targets/select")
 async def api_select_target(data: dict):
     target_id = data.get("target_id")
-    if target_id not in pipeline.targets:
+    if not pipeline.select_target(target_id):
         raise HTTPException(status_code=404, detail="Target ID not found")
-    pipeline.current_target_id = target_id
-    pipeline.current_target_face = pipeline.targets[target_id]["face"]
     return JSONResponse({"status": "ok", "current_target_id": target_id})
 
 @app.post("/api/targets/upload")

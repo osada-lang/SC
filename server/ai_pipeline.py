@@ -318,6 +318,40 @@ class AIFaceSwapPipeline:
         self.current_target_face = target_face
         return True
 
+    def select_target(self, target_id: str) -> bool:
+        if target_id not in self.targets:
+            return False
+        
+        target_dict = self.targets[target_id]
+        if self.use_live_portrait and self.lp_feat_session is not None and target_dict.get("lp_feature_volume") is None:
+            try:
+                img = cv2.imread(target_dict["image_path"])
+                target_face = target_dict["face"]
+                M512, _ = cv2.estimateAffinePartial2D(target_face.kps, ARCFACE_DST_512)
+                if img is not None and M512 is not None:
+                    crop_512 = cv2.warpAffine(img, M512, (512, 512), borderMode=cv2.BORDER_REPLICATE)
+                    crop_rgb = cv2.cvtColor(crop_512, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                    crop_blob = np.transpose(crop_rgb, (2, 0, 1))[np.newaxis, ...]
+
+                    feat_input_name = self.lp_feat_session.get_inputs()[0].name
+                    feat_volume = self.lp_feat_session.run(None, {feat_input_name: crop_blob})[0]
+                    target_dict["lp_feature_volume"] = feat_volume
+
+                    mot_input_name = self.lp_mot_session.get_inputs()[0].name
+                    mot_out = self.lp_mot_session.run(None, {mot_input_name: crop_blob})
+                    pitch, yaw, roll, scale, translation, expression, motion_points = mot_out[:7]
+
+                    rot = scipy.spatial.transform.Rotation.from_euler('xyz', [float(pitch[0][0]), float(yaw[0][0]), float(roll[0][0])], degrees=True).as_matrix().astype(np.float32)
+                    target_dict["lp_target_motion_points"] = scale * (motion_points @ rot.T + expression) + translation
+                    print(f"✓ [LivePortrait] ターゲット「{target_id}」の3D特徴量を即座に生成完了！")
+            except Exception as e:
+                print(f"[LivePortrait] ターゲット即時生成警告: {e}")
+
+        self.current_target_id = target_id
+        self.current_target_face = target_dict["face"]
+        print(f"[AI Pipeline Pro] アクティブターゲットを切り替え完了: {target_id}")
+        return True
+
     def set_parameters(self, mix_ratio=None, enable_gfpgan=None, gfpgan_weight=None, enable_face_parser=None, exclude_mouth=None, sharpness=None, skin_blend=None, beauty_smooth=None, beauty_whitening=None, concealer_strength=None, lip_tint=None, blush_tint=None, **kwargs):
         if mix_ratio is not None:
             self.mix_ratio = float(np.clip(mix_ratio, 0.0, 1.0))
@@ -742,6 +776,10 @@ class AIFaceSwapPipeline:
 
         # 8. 地肌同調カラーマッチング & 美肌
         pred_bgr_512 = apply_reinhard_color_transfer(pred_bgr_512, crop_img_512)
+
+        # 8.5. 顔ミックス比率のリアルタイム・ブレンド (self.mix_ratio: 0.0 = 本人100%, 1.0 = 見本100%)
+        if self.mix_ratio < 0.99:
+            pred_bgr_512 = cv2.addWeighted(crop_img_512, 1.0 - self.mix_ratio, pred_bgr_512, self.mix_ratio, 0)
 
         if self.beauty_smooth > 0:
             smoothed = cv2.bilateralFilter(pred_bgr_512, d=7, sigmaColor=30, sigmaSpace=30)
